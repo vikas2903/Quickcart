@@ -1,7 +1,7 @@
 {{ 'premimum-cart.css' | asset_url | stylesheet_tag }}
 <style>
   :root{
-    --bg_color:{{block.settings.primary_color}};
+    --bg_color:{{ block.settings.primary_color | default: '#000000' }};
     --border_radius:{{block.settings.border_radius}}px;
     --count_down_bg:{{block.settings.count_down_bg}};
     --countdown_text_color:{{block.settings.countdown_text_color}};

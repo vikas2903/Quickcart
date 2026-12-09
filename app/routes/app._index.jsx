@@ -205,6 +205,16 @@ import { useTranslation } from "react-i18next";
 
 // };
 
+async function dashboardGraphql(admin, query, options) {
+  const response = await admin.graphql(query, options);
+  if (response.status === 403) {
+    const error = new Error("Shopify Admin API request was blocked by the IP allowlist");
+    error.status = 403;
+    throw error;
+  }
+  return response.json();
+}
+
 export const loader = async ({ request }) => {
   // ✅ Destructure admin too
   const { session, admin } = await authenticate.admin(request);
@@ -258,10 +268,16 @@ export const loader = async ({ request }) => {
   };
 
   // ✅ Use admin.graphql — auto handles token refresh
-  const response = await admin.graphql(query, { variables });
-  const payload = await response.json();
+  let adminApiBlocked = false;
+  let payload = null;
+  try {
+    payload = await dashboardGraphql(admin, query, { variables });
+  } catch (error) {
+    if (error?.status !== 403) throw error;
+    adminApiBlocked = true;
+  }
 
-  if (payload.errors) {
+  if (!adminApiBlocked && payload.errors) {
     return new Response(
       JSON.stringify({ error: payload.errors, sinceISO }),
       { status: 500, headers: { "Content-Type": "application/json" } }
@@ -281,7 +297,7 @@ export const loader = async ({ request }) => {
   let themes = [];
   let mainThemeId = null;
   try {
-    const themesResponse = await admin.graphql(`#graphql
+    const themesPayload = await dashboardGraphql(admin, `#graphql
       query DashboardThemes {
         themes(first: 20) {
           nodes {
@@ -292,7 +308,6 @@ export const loader = async ({ request }) => {
         }
       }
     `);
-    const themesPayload = await themesResponse.json();
     const themeNodes = themesPayload?.data?.themes?.nodes ?? [];
 
     themes = themeNodes
@@ -311,6 +326,7 @@ export const loader = async ({ request }) => {
       themes[0];
     mainThemeId = main?.id ?? null;
   } catch (e) {
+    if (e?.status === 403) adminApiBlocked = true;
     console.warn("❌ Themes fetch failed:", e.message);
   }
 
@@ -330,15 +346,22 @@ export const loader = async ({ request }) => {
   const themeIds = themes.map((t) => t.id).filter(Boolean);
 
   // ✅ Use admin.rest for shop data
-  const shopResponse = await admin.graphql(`#graphql
-    query DashboardShop {
-      shop {
-        currencyCode
-      }
+  let currency = "USD";
+  if (!adminApiBlocked) {
+    try {
+      const shopPayload = await dashboardGraphql(admin, `#graphql
+        query DashboardShop {
+          shop {
+            currencyCode
+          }
+        }
+      `);
+      currency = shopPayload?.data?.shop?.currencyCode || currency;
+    } catch (error) {
+      if (error?.status !== 403) throw error;
+      adminApiBlocked = true;
     }
-  `);
-  const shopPayload = await shopResponse.json();
-  const currency = shopPayload?.data?.shop?.currencyCode || "USD";
+  }
   const primaryLocale = "en";
 
   const currencySymbolMap = {
@@ -354,7 +377,7 @@ export const loader = async ({ request }) => {
   return json({
     host, shop, mainThemeId, themeIds, themes: themesForSelect,
     totalOrders, totalAmount, todayCount, todayAmount,
-    sinceISO, currency, currencySymbol, primaryLocale, payload
+    sinceISO, currency, currencySymbol, primaryLocale, payload, adminApiBlocked
   });
 };
 
@@ -376,6 +399,7 @@ export default function Dashboard() {
     todayCount = 0,
     todayAmount = 0,
     primaryLocale = "en",
+    adminApiBlocked = false,
   } = data;
 
   useEffect(() => {
@@ -521,6 +545,13 @@ export default function Dashboard() {
       <TitleBar title="Dashboard" />
       <BlockStack gap="500">
         <Layout>
+          {adminApiBlocked && (
+            <Layout.Section>
+              <Banner tone="critical" title="Shopify Admin API access is blocked">
+                Add this Render service's outbound IP range to your app's Shopify IP allowlist, then refresh this page.
+              </Banner>
+            </Layout.Section>
+          )}
           {isPageLoading && (
             <Layout.Section>
               <Banner tone="info" title={t("dashboard.loading-banner-title")} vs-comments="on loading information">

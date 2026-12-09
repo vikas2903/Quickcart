@@ -62,7 +62,44 @@ const GiftProductRuleSchema = new mongoose.Schema(
   {
     shop: { type: String, required: true, index: true },   // "d2c-apps.myshopify.com"
     enabled: { type: Boolean, default: false },            // false
+    onlyHighestQualifyingGift: { type: Boolean, default: false },
     price: { type: Number, required: true },               // e.g. Number("100") => 100
+    // `price` is retained for existing merchants. New rules use this object so
+    // the storefront can evaluate product and cart based gift conditions.
+    condition: {
+      type: { type: String, default: "order_value" },
+      minimumSpend: { type: Number, default: 0 },
+      product: {
+        id: { type: String, default: "" },
+        title: { type: String, default: "" },
+        handle: { type: String, default: "" },
+      },
+      minimumQuantity: { type: Number, default: 0 },
+    },
+    // A shop can offer more than one gift. The root fields above are retained
+    // for older installations; new configurations are stored in `rules`.
+    rules: {
+      type: [
+        {
+          selectedProduct: {
+            id: { type: String },
+            title: { type: String },
+            handle: { type: String },
+          },
+          condition: {
+            type: { type: String, default: "order_value" },
+            minimumSpend: { type: Number, default: 0 },
+            product: {
+              id: { type: String, default: "" },
+              title: { type: String, default: "" },
+              handle: { type: String, default: "" },
+            },
+            minimumQuantity: { type: Number, default: 0 },
+          },
+        },
+      ],
+      default: [],
+    },
     selectedProduct: {
       id: { type: String },                                 // "gid://shopify/Product/..."
       title: { type: String },                              // "Dark Purple Shimmer..."

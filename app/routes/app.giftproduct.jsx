@@ -1,371 +1,332 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { json } from "@remix-run/node";
-import { useLoaderData, useFetcher } from "@remix-run/react";
+import { useLoaderData } from "@remix-run/react";
 import {
   Page,
   Layout,
-  Grid,
   LegacyCard,
   BlockStack,
   Checkbox,
   TextField,
-  Spinner,
-  ResourceList,
-  ResourceItem,
+  Select,
   Text,
-  Thumbnail,
   Button,
   Banner,
+  InlineStack,
 } from "@shopify/polaris";
-import { TitleBar } from "@shopify/app-bridge-react";
+import { TitleBar, useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server.js";
+import { readFreeGiftRulesMetafield } from "../utils/free-gift-rules-metafield.server.js";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
-import { useTranslation } from "react-i18next";
 
 export const loader = async ({ request }) => {
-  const { session } = await authenticate.admin(request);
-  return json({ shop: session.shop });
+  const { session, admin } = await authenticate.admin(request);
+  try {
+    const savedGiftConfiguration = await readFreeGiftRulesMetafield(admin);
+    return json({ shop: session.shop, savedGiftConfiguration, metafieldError: null });
+  } catch (error) {
+    console.error("Error loading free gift metafield:", error);
+    return json({
+      shop: session.shop,
+      savedGiftConfiguration: null,
+      metafieldError: error.message || "Unable to load saved free gift settings",
+    });
+  }
 };
 
-export const action = async ({ request }) => {
-  const { admin } = await authenticate.admin(request);
-  const formData = await request.formData();
-  const queryText = formData.get("query");
+const createRule = () => ({
+  clientId: `${Date.now()}-${Math.random()}`,
+  selectedProduct: null,
+  condition: {
+    type: "order_value",
+    minimumSpend: "",
+    product: null,
+    minimumQuantity: "",
+  },
+});
 
-  if (!queryText) return json({ products: [] });
+const MAX_GIFT_RULES = 20;
 
-  const gqlQuery = `
-    query getProductsByTitle($query: String!) {
-      products(first: 10, query: $query) {
-        edges {
-          node {
-            id
-            title
-            handle
-            featuredImage {
-              url
-            }
-            priceRange {
-              minVariantPrice {
-                amount
-                currencyCode
-              }
-            }
-          }
-        }
-      }
-    }
-  `;
+const isCompleteRule = (rule) => {
+  if (!rule.selectedProduct?.handle) return false;
+  if (rule.condition.type === "order_value") return Number(rule.condition.minimumSpend) > 0;
+  if (rule.condition.type === "specific_product") return Boolean(rule.condition.product?.handle);
+  return Number(rule.condition.minimumQuantity) > 0;
+};
 
-  const response = await admin.graphql(gqlQuery, { variables: { query: queryText } });
-  const result = await response.json();
-  const products = result?.data?.products?.edges?.map((edge) => edge.node) || [];
-  return json({ products });
+const ruleDescription = (rule) => {
+  switch (rule.condition.type) {
+    case "specific_product":
+      return rule.condition.product?.title || "No trigger product selected";
+    case "quantity":
+      return `Buy ${rule.condition.minimumQuantity || 0} items`;
+    default:
+      return `Spend ₹${rule.condition.minimumSpend || 0}`;
+  }
 };
 
 export default function GiftProductPage() {
-  const { shop } = useLoaderData();
-  const fetcher = useFetcher();
-  const { t } = useTranslation();
-
+  const { shop, savedGiftConfiguration, metafieldError } = useLoaderData();
+  const shopify = useAppBridge();
   const [enabled, setEnabled] = useState(false);
-  const [price, setPrice] = useState("");
-  const [search, setSearch] = useState("");
-  const [selectedProduct, setSelectedProduct] = useState(null);
-  const [loadingSavedData, setLoadingSavedData] = useState(true);
-
-  const [savedata, setsavedata] = useState({
-    enabled: false,
-    price: "",
-    product_title: ""
-  });
-
-  const apiurl = "/app/api/giftproduct";
+  const [onlyHighestQualifyingGift, setOnlyHighestQualifyingGift] = useState(false);
+  const [rules, setRules] = useState([createRule()]);
+  const [savedRules, setSavedRules] = useState([]);
 
   useEffect(() => {
+    const applySavedData = (savedData) => {
+      if (!savedData) return false;
+
+      setEnabled(Boolean(savedData.enabled));
+      const storedRules = Array.isArray(savedData.rules) && savedData.rules.length
+        ? savedData.rules
+        : savedData.selectedProduct
+          ? [{ selectedProduct: savedData.selectedProduct, condition: savedData.condition || { type: "order_value", minimumSpend: savedData.price || 0 } }]
+          : [];
+      setOnlyHighestQualifyingGift(Boolean(savedData.onlyHighestQualifyingGift && storedRules.length > 1));
+      const hydratedRules = storedRules.map((rule) => ({
+        clientId: `${Date.now()}-${Math.random()}`,
+        selectedProduct: rule.selectedProduct?.handle ? rule.selectedProduct : null,
+        condition: {
+          type: ["order_value", "specific_product", "quantity"].includes(rule.condition?.type)
+            ? rule.condition.type
+            : "order_value",
+          minimumSpend: String(rule.condition?.minimumSpend ?? ""),
+          product: rule.condition?.product?.handle ? rule.condition.product : null,
+          minimumQuantity: String(rule.condition?.minimumQuantity ?? ""),
+        },
+      }));
+      setRules(hydratedRules.length ? hydratedRules : [createRule()]);
+      setSavedRules(hydratedRules);
+      return true;
+    };
+
     async function loadSavedData() {
       try {
-        setLoadingSavedData(true);
+        if (applySavedData(savedGiftConfiguration)) return;
+
         const response = await fetch("/app/api/giftproduct", {
-          method: "GET",
           headers: {
-            "Content-Type": "application/json",
             "X-Shopify-Shop-Domain": shop,
             Accept: "application/json",
           },
         });
-
         const result = await response.json();
+        if (!response.ok || !result?.ok) {
+          throw new Error(result?.error || `Unable to load saved free gift settings (HTTP ${response.status})`);
+        }
         const savedData = result?.data;
-
-        if (savedData) {
-          setEnabled(savedData.enabled || false);
-          setPrice(savedData.price ? String(savedData.price) : "");
-
-          if (savedData.selectedProduct) {
-            setSelectedProduct({
-              id: savedData.selectedProduct.id,
-              title: savedData.selectedProduct.title,
-              handle: savedData.selectedProduct.handle,
-              price: savedData.selectedProduct.price,
-              image: savedData.selectedProduct.featuredImageUrl || "",
-            });
-          }
-
-          setsavedata({
-            enabled: savedData.enabled || false,
-            price: savedData.price || "",
-            product_title: savedData.selectedProduct?.title || ""
-          });
+        applySavedData(savedData);
+        if (metafieldError) {
+          toast.error(`Metafield restore failed: ${metafieldError}`);
         }
       } catch (error) {
-        console.error("Error loading saved data:", error);
-      } finally {
-        setLoadingSavedData(false);
+        console.error("Error loading gift rules:", error);
+        toast.error(error.message || "Unable to load free gift settings.");
       }
     }
-
     loadSavedData();
-  }, [shop]);
+  }, [shop, savedGiftConfiguration, metafieldError]);
 
-  useEffect(() => {
-    const timeout = setTimeout(() => {
-      if (search.trim()) {
-        fetcher.submit({ query: search }, { method: "post" });
-      }
-    }, 600);
-    return () => clearTimeout(timeout);
-  }, [search]);
-
-  const products = fetcher.data?.products || [];
-  const loading = fetcher.state === "submitting";
-
-  const handleSelect = (product) => {
-    const productData = {
-      id: product.id,
-      title: product.title,
-      handle: product.handle,
-      price: product.priceRange?.minVariantPrice?.amount || "0",
-      image: product.featuredImage?.url || "",
-    };
-    setSelectedProduct(productData);
+  const updateRule = (index, updater) => {
+    setRules((currentRules) => currentRules.map((rule, ruleIndex) => (
+      ruleIndex === index ? updater(rule) : rule
+    )));
   };
 
+  const pickProduct = async (index, target) => {
+    const currentSelection = target === "gift"
+      ? rules[index].selectedProduct
+      : rules[index].condition.product;
+    const selected = await shopify.resourcePicker({
+      type: "product",
+      action: "select",
+      multiple: false,
+      selectionIds: currentSelection?.id ? [{ id: currentSelection.id }] : [],
+      filter: { variants: false, draft: false, archived: false },
+    });
+    const product = selected?.[0];
+    if (!product) return;
+
+    const selection = { id: product.id, title: product.title, handle: product.handle };
+    updateRule(index, (rule) => target === "gift"
+      ? { ...rule, selectedProduct: selection }
+      : { ...rule, condition: { ...rule.condition, product: selection } });
+  };
+
+  const validateRules = () => rules.every(isCompleteRule);
+
   const handleSubmit = async () => {
-    const payload = {
-      enabled,
-      price,
-      selectedProduct,
-      shop,
-    };
+    // Allow an empty draft only while the feature is disabled, so merchants
+    // can safely turn free gifts off.
+    if (enabled && !validateRules()) {
+      toast.error("Select a gift product and complete the condition for every rule.");
+      return;
+    }
+
+    const normalizedRules = rules.map((rule) => ({
+      selectedProduct: rule.selectedProduct,
+      condition: {
+        ...rule.condition,
+        minimumSpend: Number(rule.condition.minimumSpend) || 0,
+        minimumQuantity: Number(rule.condition.minimumQuantity) || 0,
+      },
+    }));
+    const hasMultipleCompleteRules = normalizedRules.filter(isCompleteRule).length > 1;
 
     try {
-      const res = await fetch(apiurl, {
+      const response = await fetch("/app/api/giftproduct", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          enabled,
+          onlyHighestQualifyingGift: onlyHighestQualifyingGift && hasMultipleCompleteRules,
+          rules: enabled ? normalizedRules : normalizedRules.filter(isCompleteRule),
+          shop,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok || !out?.ok) {
-        throw new Error(out?.error || "Failed to save Gift Product settings");
-      }
+      const result = await response.json();
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "Could not save the gift rules.");
 
-      const reloadResponse = await fetch("/app/api/giftproduct", {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Shopify-Shop-Domain": shop,
-          Accept: "application/json",
-        },
-      });
-      const reloadResult = await reloadResponse.json();
-      const reloadedData = reloadResult?.data;
-
-      if (reloadedData) {
-        setsavedata({
-          enabled: reloadedData.enabled || false,
-          price: reloadedData.price || "",
-          product_title: reloadedData.selectedProduct?.title || ""
-        });
-      }
-
-      toast.success(t("giftproductPage.save-success"));
+      setSavedRules(rules);
+      if (!hasMultipleCompleteRules) setOnlyHighestQualifyingGift(false);
+      toast.success("Free gift rules saved.");
     } catch (error) {
-      toast.error(`${t("giftproductPage.save-error-prefix")} ${error.message}`);
+      toast.error(error.message);
     }
   };
 
   return (
     <>
       <Page>
-        <TitleBar title={t("giftproductPage.page-title")} />
-        <Layout fullWidth>
+        <TitleBar title="Free gift rules" />
+        <Layout>
           <Layout.Section>
-            <Grid>
-              <Grid.Cell columnSpan={{ xs: 7, sm: 7, md: 7, lg: 7, xl: 7 }}>
+            <BlockStack gap="500">
+              <LegacyCard sectioned>
+                <BlockStack gap="300">
+                  <Checkbox
+                    label="Enable free gifts"
+                    checked={enabled}
+                    onChange={setEnabled}
+                    helpText="A qualifying cart automatically receives each eligible gift."
+                  />
+                  <Banner tone="info">
+                    Create a separate rule for every free gift. Each rule can use an order value, a specific Shopify product, or an item quantity condition.
+                  </Banner>
+                  <Banner tone="warning">
+                    Set each gift product&apos;s price to ₹0 in Shopify. This cart drawer can add and label the gift, but Shopify controls the product price at checkout.
+                  </Banner>
+                </BlockStack>
+              </LegacyCard>
+
+              {rules.length > 1 && (
                 <LegacyCard sectioned>
-                  <BlockStack gap="500">
-                    <Checkbox
-                      label={t("giftproductPage.enable-label")}
-                      checked={enabled}
-                      onChange={(newChecked) => setEnabled(newChecked)}
+                  <Checkbox
+                    label="Only add the last qualifying free gift"
+                    checked={onlyHighestQualifyingGift}
+                    onChange={setOnlyHighestQualifyingGift}
+                    helpText="When multiple rules qualify, keep only the gift from the last qualifying rule in this list. Earlier free gifts are removed."
+                  />
+                </LegacyCard>
+              )}
+
+              {rules.map((rule, index) => (
+                <LegacyCard key={rule.clientId} title={`Free gift ${index + 1}`} sectioned>
+                  <BlockStack gap="400">
+                    <BlockStack gap="200">
+                      <Text as="h3" variant="headingSm">Gift product</Text>
+                      <InlineStack gap="300" blockAlign="center">
+                        <Button onClick={() => pickProduct(index, "gift")}>{rule.selectedProduct ? "Change gift product" : "Select gift product"}</Button>
+                        <Text as="span" variant="bodySm" tone="subdued">
+                          {rule.selectedProduct ? rule.selectedProduct.title : "No gift product selected"}
+                        </Text>
+                      </InlineStack>
+                    </BlockStack>
+
+                    <Select
+                      label="Eligibility condition"
+                      value={rule.condition.type}
+                      onChange={(type) => updateRule(index, (current) => ({ ...current, condition: { ...current.condition, type } }))}
+                      options={[
+                        { label: "Order value", value: "order_value" },
+                        { label: "Specific product", value: "specific_product" },
+                        { label: "Quantity", value: "quantity" },
+                      ]}
                     />
 
-                    <TextField
-                      label={t("giftproductPage.minimum-price-label")}
-                      value={price}
-                      onChange={setPrice}
-                      type="number"
-                      placeholder={t("giftproductPage.minimum-price-placeholder")}
-                      autoComplete="off"
-                    />
-                    <Banner tone="info">
-                      <p>
-                        <strong>{t("giftproductPage.important-title")}</strong>{t("giftproductPage.price-info")}
-                      </p>
-                    </Banner>
-
-                    <TextField
-                      label={t("giftproductPage.search-label")}
-                      value={search}
-                      onChange={setSearch}
-                      placeholder={t("giftproductPage.search-placeholder")}
-                      autoComplete="off"
-                    />
-
-                    {loading && <Spinner accessibilityLabel={t("giftproductPage.loading-products")} size="large" />}
-
-                    {!loading && products.length > 0 && (
-                      <div style={{ maxHeight: 250, overflowY: "auto" }}>
-                        <ResourceList
-                          resourceName={{ singular: "product", plural: "products" }}
-                          items={products}
-                          renderItem={(item) => (
-                            <ResourceItem
-                              id={item.id}
-                              onClick={() => handleSelect(item)}
-                              media={
-                                <Thumbnail
-                                  source={item.featuredImage?.url || ""}
-                                  alt={item.title}
-                                />
-                              }
-                            >
-                              <Text variant="bodyMd" fontWeight="semibold">
-                                {item.title}
-                              </Text>
-                              <Text variant="bodySm" color="subdued">
-                                {item.handle} - Rs.{item.priceRange?.minVariantPrice?.amount / 100}
-                              </Text>
-                            </ResourceItem>
-                          )}
-                        />
-                      </div>
+                    {rule.condition.type === "order_value" && (
+                      <TextField
+                        label="Minimum cart subtotal"
+                        value={rule.condition.minimumSpend}
+                        onChange={(minimumSpend) => updateRule(index, (current) => ({ ...current, condition: { ...current.condition, minimumSpend } }))}
+                        type="number"
+                        prefix="₹"
+                        placeholder="15000"
+                        autoComplete="off"
+                        helpText="Calculated before taxes and shipping."
+                      />
+                    )}
+                    {rule.condition.type === "specific_product" && (
+                      <BlockStack gap="200">
+                        <Button onClick={() => pickProduct(index, "trigger")}>{rule.condition.product ? "Change required product" : "Select required product"}</Button>
+                        <Text as="p" variant="bodySm" tone="subdued">
+                          {rule.condition.product ? rule.condition.product.title : "Choose the product that must be in the cart."}
+                        </Text>
+                      </BlockStack>
+                    )}
+                    {rule.condition.type === "quantity" && (
+                      <TextField
+                        label="Minimum item quantity"
+                        value={rule.condition.minimumQuantity}
+                        onChange={(minimumQuantity) => updateRule(index, (current) => ({ ...current, condition: { ...current.condition, minimumQuantity } }))}
+                        type="number"
+                        placeholder="3"
+                        autoComplete="off"
+                        helpText="The customer must buy this many cart items to unlock this gift."
+                      />
                     )}
 
-                    {!loading && search && products.length === 0 && (
-                      <Text>{t("giftproductPage.no-products-found")}</Text>
+                    {rules.length > 1 && (
+                      <Button tone="critical" onClick={() => setRules((currentRules) => currentRules.filter((_, ruleIndex) => ruleIndex !== index))}>
+                        Remove this gift rule
+                      </Button>
                     )}
-                    {selectedProduct && (
-                      <LegacyCard title={t("giftproductPage.selected-product-card-title")} sectioned>
-                        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-                          <img
-                            src={selectedProduct.image || "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTw_HeSzHfBorKS4muw4IIeVvvRgnhyO8Gn8w&s"}
-                            alt={selectedProduct.title}
-                            style={{ width: "80px", height: "80px", objectFit: "cover", borderRadius: "4px", objectPosition: "top" }}
-                          />
-                          <div>
-                            <p><b>{t("giftproductPage.product-title-label")}</b> {selectedProduct.title}</p>
-                            <p><b>{t("giftproductPage.product-price-label")}</b> {selectedProduct.price}</p>
-                          </div>
-                        </div>
-                      </LegacyCard>
-                    )}
-
-                    <Button
-                      variant="primary"
-                      onClick={handleSubmit}
-                    >
-                      {t("giftproductPage.save-button")}
-                    </Button>
                   </BlockStack>
                 </LegacyCard>
-              </Grid.Cell>
+              ))}
 
-              <Grid.Cell columnSpan={{ xs: 5, md: 5, lg: 5, xl: 5, sm: 5 }}>
-                <LegacyCard fullWidth>
-                  <LegacyCard.Section>
-                    <Banner tone="info">{t("giftproductPage.saved-config-banner")}</Banner>
+              <InlineStack gap="300">
+                <Button
+                  disabled={rules.length >= MAX_GIFT_RULES}
+                  onClick={() => setRules((currentRules) => [...currentRules, createRule()])}
+                >
+                  Add another free gift
+                </Button>
+                <Button variant="primary" onClick={handleSubmit}>Save free gift rules</Button>
+              </InlineStack>
+              {rules.length >= MAX_GIFT_RULES && (
+                <Text as="p" variant="bodySm" tone="subdued">You can create up to {MAX_GIFT_RULES} free gift rules.</Text>
+              )}
+            </BlockStack>
+          </Layout.Section>
 
-                    <div style={{ padding: "20px", fontFamily: "sans-serif" }}>
-                      <h2>{t("giftproductPage.data-title")}</h2>
-
-                      <table
-                        border="1"
-                        cellPadding="8"
-                        cellSpacing="0"
-                        style={{
-                          borderCollapse: "collapse",
-                          width: "100%",
-                          marginBottom: "20px",
-                          backgroundColor: "#f9f9f9",
-                        }}
-                      >
-                        <tbody>
-                          <tr>
-                            <th align="left">{t("giftproductPage.shop-name")}</th>
-                            <td>{shop}</td>
-                          </tr>
-                          <tr>
-                            <th align="left">{t("giftproductPage.enabled")}</th>
-                            <td>{savedata.enabled ? t("giftproductPage.yes") : t("giftproductPage.no")}</td>
-                          </tr>
-
-                          {savedata.enabled ? (
-                            <>
-                              <tr>
-                                <th align="left">{t("giftproductPage.set-price-row")}</th>
-                                <td>{savedata?.price}</td>
-                              </tr>
-                              <tr>
-                                <th align="left">{t("giftproductPage.product-title-row")}</th>
-                                <td>{savedata?.product_title}</td>
-                              </tr>
-                            </>
-                          ) : (
-                            ""
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </LegacyCard.Section>
-
-                  <Banner tone="info">
-                    <p>
-                      <strong>{t("giftproductPage.important-title")}</strong> {t("giftproductPage.zero-price-info")}
-                    </p>
-                  </Banner>
-                  <Banner tone="info">
-                    <p>
-                      <strong>{t("giftproductPage.important-title")}</strong> {t("giftproductPage.select-product-info")}
-                    </p>
-                  </Banner>
-                </LegacyCard>
-              </Grid.Cell>
-            </Grid>
+          <Layout.Section variant="oneThird">
+            <LegacyCard title="Saved free gifts" sectioned>
+              <BlockStack gap="300">
+                {savedRules.length ? savedRules.map((rule) => (
+                  <BlockStack key={rule.clientId} gap="100">
+                    <Text as="p" variant="bodyMd" fontWeight="semibold">{rule.selectedProduct?.title || "Gift product"}</Text>
+                    <Text as="p" variant="bodySm" tone="subdued">{ruleDescription(rule)}</Text>
+                  </BlockStack>
+                )) : <Text as="p" tone="subdued">No free gifts have been saved yet.</Text>}
+              </BlockStack>
+            </LegacyCard>
           </Layout.Section>
         </Layout>
       </Page>
-
-      <ToastContainer
-        position="top-right"
-        autoClose={3000}
-        hideProgressBar={false}
-        newestOnTop
-        closeOnClick
-        pauseOnHover
-      />
+      <ToastContainer position="top-right" autoClose={3000} hideProgressBar={false} newestOnTop closeOnClick pauseOnHover />
     </>
   );
 }

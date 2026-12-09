@@ -396,8 +396,17 @@
   const totalEls = drawer.querySelectorAll("[data-total]");
   const offersRoot = drawer.querySelector("[data-offers]");
 
-  // Store free gift product handle globally to identify free gift items
-  let freeGiftProductHandle = null;
+  // A private cart property identifies automatic gifts. This prevents a
+  // customer-added copy of the same product from being treated as a gift.
+  const FREE_GIFT_PROPERTY = "_quickcart_free_gift";
+
+  function normaliseGiftHandle(handle) {
+    return String(handle || "").trim().toLowerCase();
+  }
+
+  function isManagedFreeGift(item) {
+    return String(item?.properties?.[FREE_GIFT_PROPERTY] || "").toLowerCase() === "true";
+  }
 
 
   function lockBodyScroll() {
@@ -642,7 +651,7 @@
       .map(
         (item) => {
           // Check if this item is the free gift product
-          const isFreeGift = freeGiftProductHandle && item.handle === freeGiftProductHandle;
+          const isFreeGift = isManagedFreeGift(item);
 
           return `
       <article class="cdp-line" data-line-key="${item.key}" ${isFreeGift ? 'data-free-gift="true"' : ''}>
@@ -842,11 +851,36 @@
     }
   }
 
+  function getQualifyingGiftItems(cart) {
+    // Only exclude gift lines created by this extension. A normal cart line
+    // that happens to be the same product remains a valid trigger/count.
+    return (cart?.items || []).filter((item) => !isManagedFreeGift(item));
+  }
+
+  function cartQualifiesForGift(cart, condition) {
+    const rule = condition || { type: "order_value", minimumSpend: 0 };
+    const items = getQualifyingGiftItems(cart);
+    const type = rule.type || "order_value";
+
+    if (type === "order_value") {
+      const subtotal = items.reduce((total, item) => total + Number(item.final_line_price || 0), 0) / 100;
+      return Number(rule.minimumSpend || 0) > 0 && subtotal >= Number(rule.minimumSpend);
+    }
+    if (type === "specific_product") {
+      const productHandle = rule.product?.handle;
+      return Boolean(productHandle) && items.some((item) => (
+        normaliseGiftHandle(item.handle) === normaliseGiftHandle(productHandle)
+      ));
+    }
+    if (type === "quantity") {
+      const quantity = items.reduce((total, item) => total + Number(item.quantity || 0), 0);
+      return Number(rule.minimumQuantity || 0) > 0 && quantity >= Number(rule.minimumQuantity);
+    }
+    return false;
+  }
+
   async function handleFreeGift(cart) {
     try {
-      const cart_total_price = (cart?.total_price || 0) / 100;
-      const cart_currency = cart?.currency || "USD";
-
       // Use data-shop (permanent domain) instead of shop-url (custom domain) for API calls
       // data-shop contains the .myshopify.com domain which matches what's stored in database
       const shop_domain = drawer.getAttribute("data-shop") || drawer.getAttribute("shop-url");
@@ -863,106 +897,111 @@
         }
       });
 
-      const data = await response.json();
-      const free_price_threshold = Number(data?.data?.price || 0); // assume major units (e.g. 999)
-      const free_gift_eligible = !!data?.data?.enabled;
-      const free_product_handle = data?.data?.selectedProduct?.handle || null;
+      const savedConfiguration = (await response.json())?.data;
+      const legacyRule = savedConfiguration?.selectedProduct?.handle
+        ? [{
+          selectedProduct: savedConfiguration.selectedProduct,
+          condition: savedConfiguration.condition || {
+            type: "order_value",
+            minimumSpend: Number(savedConfiguration.price || 0),
+          },
+        }]
+        : [];
+      const configuredRules = Array.isArray(savedConfiguration?.rules) && savedConfiguration.rules.length
+        ? savedConfiguration.rules
+        : legacyRule;
+      const activeRules = configuredRules.filter((rule) => rule?.selectedProduct?.handle);
+      const rulesToApply = savedConfiguration?.onlyHighestQualifyingGift
+        ? activeRules.filter((rule) => cartQualifiesForGift(cart, rule.condition)).slice(-1)
+        : activeRules;
 
-      // Store free gift handle globally for use in rendering and event handlers
-      freeGiftProductHandle = free_gift_eligible && free_product_handle ? free_product_handle : null;
-
-      if (!free_gift_eligible || !free_product_handle || !free_price_threshold) {
-        return;
+      const rulesByGiftHandle = new Map();
+      if (savedConfiguration?.enabled) {
+        rulesToApply.forEach((rule) => {
+          const handle = normaliseGiftHandle(rule.selectedProduct.handle);
+          rulesByGiftHandle.set(handle, [...(rulesByGiftHandle.get(handle) || []), rule]);
+        });
       }
 
-      const free_gift_item = cart?.items?.find(
-        (item) => item.handle === free_product_handle
-      );
-      const free_gift_in_cart = !!free_gift_item;
+      const managedGiftLines = (cart?.items || []).filter(isManagedFreeGift);
 
-      // BELOW threshold → remove gift if present
-      if (cart_total_price < free_price_threshold && free_gift_in_cart) {
+      // Remove gifts whose feature/rule was disabled or deleted. This always
+      // runs before additions so a stale gift cannot keep a cart qualified.
+      const staleGiftLine = managedGiftLines.find((item) => (
+        !rulesByGiftHandle.has(normaliseGiftHandle(item.handle))
+      ));
+      if (staleGiftLine) {
         await fetch("/cart/change.js", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json"
-          },
-          body: JSON.stringify({ id: free_gift_item.key, quantity: 0 })
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ id: staleGiftLine.key, quantity: 0 })
         });
-
-        const linesContainer = document.querySelector(".cdp-lines");
-        if (linesContainer) {
-          const msg = document.createElement("div");
-          msg.className = "free-gift-message-removed";
-          msg.id = "free-gift-message";
-          msg.innerHTML = '';
-          // msg.innerHTML =
-          //   '<span class="cdp-offer-text">Free gift removed from your cart! 🎁</span>';
-          linesContainer.insertAdjacentElement("beforebegin", msg);
-        }
-        document.querySelector(".free-gift-message-added")?.remove();
-
-        // Refresh UI to show updated cart without free gift
         await refreshUI();
         return;
       }
 
-      // ABOVE threshold → ensure gift is present, quantity = 1
-      if (cart_total_price >= free_price_threshold) {
-        // If free gift is already in cart but quantity is not 1, fix it
-        if (free_gift_in_cart && free_gift_item.quantity !== 1) {
+      if (!savedConfiguration?.enabled || !activeRules.length) return;
+
+      for (const [giftHandle, giftRules] of rulesByGiftHandle) {
+        const giftLines = managedGiftLines.filter((item) => (
+          normaliseGiftHandle(item.handle) === giftHandle
+        ));
+        const freeGiftItem = giftLines[0];
+        const qualifiesForGift = giftRules.some((rule) => (
+          cartQualifiesForGift(cart, rule.condition)
+        ));
+
+        if (!qualifiesForGift && freeGiftItem) {
           await fetch("/cart/change.js", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json"
-            },
-            body: JSON.stringify({ id: free_gift_item.key, quantity: 1 })
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ id: freeGiftItem.key, quantity: 0 })
           });
           await refreshUI();
           return;
         }
 
-        // If free gift is not in cart, add it
-        if (!free_gift_in_cart) {
-          const free_product_id = await getVariantIdByHandle(free_product_handle);
-          if (!free_product_id) return;
-
-          const addResponse = await fetch("/cart/add.js", {
+        // A line with the same properties is normally merged by Shopify, but
+        // clean up any legacy duplicate before continuing with other rules.
+        const duplicateGiftLine = giftLines.slice(1).find(Boolean);
+        if (duplicateGiftLine) {
+          await fetch("/cart/change.js", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json"
-            },
-            body: JSON.stringify({ id: free_product_id, quantity: 1 })
-          }).then((res) => res.json());
-
-          console.log("✅ Free gift added to cart!", addResponse);
-
-          // Refresh UI to show the newly added free gift product
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ id: duplicateGiftLine.key, quantity: 0 })
+          });
           await refreshUI();
-
-          const linesContainer = document.querySelector(".cdp-lines");
-          if (linesContainer) {
-            const msg = document.createElement("div");
-            msg.className = "free-gift-message-added";
-            msg.id = "free-gift-message";
-            msg.innerHTML = '';
-            // msg.innerHTML =
-            //   '<span class="cdp-offer-text">Free gift added to your cart! 🎁</span>';
-            linesContainer.insertAdjacentElement("beforebegin", msg);
-          }
-          document.querySelector(".free-gift-message-removed")?.remove();
-          triggerPartyPopper();
-
-          document.dispatchEvent(
-            new CustomEvent("cart:updated", { detail: addResponse })
-          );
-          if (typeof window.updateCartDrawer === "function") {
-            window.updateCartDrawer();
-          }
+          return;
         }
+
+        if (!qualifiesForGift || freeGiftItem?.quantity === 1) continue;
+
+        if (freeGiftItem) {
+          await fetch("/cart/change.js", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ id: freeGiftItem.key, quantity: 1 })
+          });
+          await refreshUI();
+          return;
+        }
+
+        const variantId = await getVariantIdByHandle(giftHandle);
+        if (!variantId) continue;
+        const addResponse = await fetch("/cart/add.js", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            id: variantId,
+            quantity: 1,
+            properties: { [FREE_GIFT_PROPERTY]: "true" }
+          })
+        }).then((res) => res.json());
+        await refreshUI();
+        triggerPartyPopper();
+        document.dispatchEvent(new CustomEvent("cart:updated", { detail: addResponse }));
+        if (typeof window.updateCartDrawer === "function") window.updateCartDrawer();
+        return;
       }
     } catch (error) {
       console.log("Error in handleFreeGift:", error.message);

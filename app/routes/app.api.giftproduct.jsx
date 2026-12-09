@@ -4,6 +4,7 @@ import { authenticate } from "../shopify.server.js";
 import connectDatabase from "../lib/dbconnect.js";
 import { GiftProductRule } from "../models/giftproductrule.js"; // <-- use the MODEL
 import { cors } from "../utils/cors.js";
+import { saveFreeGiftRulesMetafield } from "../utils/free-gift-rules-metafield.server.js";
 
 
 export const config = { runtime: "nodejs" };
@@ -168,7 +169,8 @@ export const loader = async ({request}) =>{
  * {
  *   enabled: boolean,
  *   price: string|number,
- *   selectedProduct?: { id, title, handle, price: string|number (minor units) }
+ *   selectedProduct?: { id, title, handle, price: string|number }
+ *   rules?: [{ selectedProduct, condition: { type, minimumSpend, product, minimumQuantity } }]
  * }
  */
 export const action = async ({ request }) => {
@@ -180,7 +182,7 @@ export const action = async ({ request }) => {
   }
 
   // auth
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = (session.shop || "").toLowerCase().trim();
 
   if (!shop) {
@@ -206,14 +208,34 @@ export const action = async ({ request }) => {
 
   // prepare update
   const enabled = !!body?.enabled;
-  const price = Number(body?.price);
+  const price = Number(body?.price ?? body?.condition?.minimumSpend);
   const safePrice = Number.isFinite(price) ? price : 0;
+
+  const supportedConditionTypes = new Set([
+    "order_value",
+    "specific_product",
+    "quantity",
+  ]);
+  const inputCondition = body?.condition || {};
+  const selectedResource = (resource) => ({
+    id: String(resource?.id || "").trim(),
+    title: String(resource?.title || "").trim(),
+    handle: String(resource?.handle || "").trim(),
+  });
+  const condition = {
+    type: supportedConditionTypes.has(inputCondition.type)
+      ? inputCondition.type
+      : "order_value",
+    minimumSpend: Math.max(0, Number(inputCondition.minimumSpend ?? safePrice) || 0),
+    product: selectedResource(inputCondition.product),
+    minimumQuantity: Math.max(0, Math.floor(Number(inputCondition.minimumQuantity) || 0)),
+  };
 
   let selectedProduct = null;
   if (body?.selectedProduct) {
     const sp = body.selectedProduct;
-    const rawMinor = Number(sp?.price);
-    const majorPrice = Number.isFinite(rawMinor) ? rawMinor / 100 : 0; // divide by 100 here
+    const rawPrice = Number(sp?.price);
+    const majorPrice = Number.isFinite(rawPrice) ? rawPrice : 0;
 
     selectedProduct = {
       id: String(sp?.id || ""),
@@ -223,14 +245,82 @@ export const action = async ({ request }) => {
     };
   }
 
+  const maxGiftRules = 20;
+  if (Array.isArray(body?.rules) && body.rules.length > maxGiftRules) {
+    return json(
+      { ok: false, error: `A shop can have up to ${maxGiftRules} free gift rules` },
+      { status: 400, headers: cors(request) }
+    );
+  }
+
+  const rules = Array.isArray(body?.rules)
+    ? body.rules.map((rule) => {
+      const ruleCondition = rule?.condition || {};
+      const type = supportedConditionTypes.has(ruleCondition.type)
+        ? ruleCondition.type
+        : "order_value";
+      return {
+        selectedProduct: selectedResource(rule?.selectedProduct),
+        condition: {
+          type,
+          minimumSpend: Math.max(0, Number(ruleCondition.minimumSpend) || 0),
+          product: selectedResource(ruleCondition.product),
+          minimumQuantity: Math.max(0, Math.floor(Number(ruleCondition.minimumQuantity) || 0)),
+        },
+      };
+    })
+    : [];
+
+  const isInvalidRule = (rule) => {
+    if (!rule.selectedProduct.handle) return true;
+    if (rule.condition.type === "order_value") return rule.condition.minimumSpend <= 0;
+    if (rule.condition.type === "specific_product") return !rule.condition.product.handle;
+    return rule.condition.minimumQuantity <= 0;
+  };
+  const invalidRule = rules.some((rule) => isInvalidRule(rule));
+  const completeRules = rules.filter((rule) => !isInvalidRule(rule));
+  const onlyHighestQualifyingGift = body?.onlyHighestQualifyingGift === true && completeRules.length > 1;
+  // An empty rule list is valid only while the feature is disabled. This lets
+  // merchants safely switch free gifts off without a placeholder rule.
+  if ((enabled && invalidRule) || (enabled && completeRules.length === 0)) {
+    return json(
+      { ok: false, error: "Every gift rule needs a gift product and a complete condition" },
+      { status: 400, headers: cors(request) }
+    );
+  }
+
+  // Mirror the first rule into the original fields for storefronts running an
+  // older theme extension that still understands only one free-gift rule.
+  const legacyRule = completeRules[0];
+  const savedCondition = legacyRule?.condition || condition;
+  const savedSelectedProduct = legacyRule?.selectedProduct?.handle
+    ? { ...legacyRule.selectedProduct, price: 0 }
+    : selectedProduct;
+  const savedPrice = savedCondition.type === "order_value"
+    ? savedCondition.minimumSpend
+    : safePrice;
+
   try {
+    const configuration = {
+      enabled,
+      onlyHighestQualifyingGift,
+      price: savedPrice,
+      condition: savedCondition,
+      selectedProduct: savedSelectedProduct,
+      rules: completeRules,
+    };
+    await saveFreeGiftRulesMetafield(admin, configuration);
+
     const savedgiftproduct = await GiftProductRule.findOneAndUpdate(
       { shop }, // always upsert by session shop
       {
         $set: {
           enabled,
-          price: safePrice,
-          selectedProduct, // null or object
+          onlyHighestQualifyingGift,
+          price: savedPrice,
+          condition: savedCondition,
+          selectedProduct: savedSelectedProduct,
+          rules: completeRules,
         },
         $setOnInsert: { shop },
       },
