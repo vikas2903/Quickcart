@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { json } from "@remix-run/node";
-import { useFetcher, useLoaderData } from "@remix-run/react";
+import { useFetcher, useLoaderData, useSearchParams } from "@remix-run/react";
 import { authenticate } from "../shopify.server.js";
 import {
   Page,
@@ -239,6 +239,9 @@ export const action = async ({ request }) => {
 
 export default function HelpSupportMini() {
   const { shop } = useLoaderData();
+  const [searchParams] = useSearchParams();
+  const giftParams = new URLSearchParams({ shop });
+  if (searchParams.has("host")) giftParams.set("host", searchParams.get("host"));
   const fetcher = useFetcher();
   const { t } = useTranslation();
 
@@ -307,7 +310,24 @@ export default function HelpSupportMini() {
           <Layout.Section>
             <div style={S.grid}>
               <div style={S.stack}>
-                <div className="help-support-banner">
+                <div style={S.quickCard}>
+                  <div style={S.quickCardInner}>
+                    <BlockStack gap="300">
+                      <h2 style={S.sectionTitle}>How do I set up free gifts?</h2>
+                      <p style={S.sectionText}>
+                        Turn on <strong>Enable free gifts</strong>, select a gift product, and choose an eligibility condition.
+                        You can require a minimum subtotal, a specific product, or a minimum item quantity.
+                      </p>
+                      <p style={S.sectionText}>
+                        For example, choose <strong>Quantity</strong>, enter <strong>3</strong>, and select <strong>Save free gift rules</strong>.
+                        Add three items to test the gift, then remove one to check that the gift disappears.
+                      </p>
+                      <p style={S.sectionText}>
+                        If the gift is missing, check that it is published and in stock. Confirm that the gift costs zero at checkout before launching.
+                      </p>
+                      <Button url={`/app/giftproduct?${giftParams}`}>Open free gift setup</Button>
+                    </BlockStack>
+                  </div>
                 </div>
 
                 <div style={S.quickCard}>

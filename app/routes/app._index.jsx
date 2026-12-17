@@ -1,16 +1,19 @@
 
 import { json } from "@remix-run/node";
 import { useLoaderData, useNavigation } from "@remix-run/react";
-import "./assests/style.css";
-import { Page, Layout, BlockStack, Banner, Grid, LegacyCard, Button, Box, Select, InlineStack } from "@shopify/polaris";
+import { Page, Layout, BlockStack, Banner, Grid, LegacyCard, Button, Select } from "@shopify/polaris";
 import { TitleBar } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { useState, useEffect } from "react";
 import connectDatabase from "../lib/dbconnect.js";
 import { Store } from "../models/storemodal.js";
-import 'antd/dist/reset.css'
+import antdResetStyles from "antd/dist/reset.css?url";
 
 import { useTranslation } from "react-i18next";
+
+export const links = () => [
+  { rel: "stylesheet", href: antdResetStyles },
+];
 
 
 // export const loader = async ({ request }) => {
@@ -418,7 +421,6 @@ export default function Dashboard() {
 
   const storeShort = shop?.replace(".myshopify.com", "");
 
-  const [dismiss, setDismiss] = useState(true);
   const [dismiss1, setDismiss1] = useState(true);
   const [selectedThemeId, setSelectedThemeId] = useState(mainThemeId?.toString() ?? "");
 
@@ -525,6 +527,12 @@ export default function Dashboard() {
       url: withParams("/app/settings"),
       primary: false,
       buttonText: "Customize cart",
+    },
+    {
+      title: "Free gifts",
+      description: "Automatically add a gift when shoppers reach a minimum subtotal, buy a specific product, or add enough items.",
+      url: withParams("/app/giftproduct"),
+      buttonText: "Set up free gifts",
     },
     {
       title: "Documentation",
@@ -688,6 +696,25 @@ export default function Dashboard() {
                 </Grid.Cell>
               ))}
             </Grid>
+          </Layout.Section>
+
+          <Layout.Section>
+            <section className="bundle-promo" aria-labelledby="bundle-promo-title">
+              <div className="bundle-promo__copy">
+                <strong>Bundle.app &middot; Our companion app</strong>
+                <h2 id="bundle-promo-title">Turn one purchase into repeat orders</h2>
+                <p>Send a discount code after checkout. Each time shoppers redeem it, they earn a fresh code for their next order.</p>
+                <p>Plus, sell fixed-price bundles on product pages or let shoppers build their own on a mix-and-match page.</p>
+              </div>
+              <div className="bundle-promo__offer">
+                <div className="bundle-promo__ticket" aria-hidden="true">
+                  <span>Earn a code</span> &rarr; <span>Redeem</span> &rarr; <span>Earn again</span>
+                </div>
+                <a href="https://apps.shopify.com/discount-bundle-app" target="_blank" rel="noopener noreferrer">
+                  Get Bundle.app on Shopify <span aria-hidden="true"></span>
+                </a>
+              </div>
+            </section>
           </Layout.Section>
 
           {/* 

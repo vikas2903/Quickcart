@@ -47,17 +47,17 @@ span.curecnySymbol {
     vertical-align: middle;
 }
 
-.custom-antd-textarea{width: 100%;}
+:where(.settings-page-shell) .custom-antd-textarea{width: 100%;}
 
 
-.Polaris-Button--textAlignCenter{margin: 2px !important;}
-.column-title {
+:where(.settings-page-shell) .Polaris-Button--textAlignCenter{margin: 2px !important;}
+:where(.settings-page-shell) .column-title {
     font-size: .9rem;
     padding-bottom: 6px;
     text-transform: capitalize;
     opacity: .8;
 }
-.column-title +div{
+:where(.settings-page-shell) .column-title +div{
     margin-bottom: 10px;
 }
 
@@ -281,6 +281,73 @@ span.curecnySymbol {
   flex: 1;
 }
 
+.bundle-promo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px 32px;
+  padding: clamp(18px, 3vw, 30px);
+  border-radius: 18px;
+  background: radial-gradient(ellipse at top right, #166463, transparent 58%), #10223c;
+  color: #fff;
+}
+
+.bundle-promo__copy { flex: 2 1 390px; }
+.bundle-promo__copy strong {
+  color: #92f6cf;
+  font-size: 12px;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.bundle-promo h2 {
+  color: white;
+  font-size: clamp(21px, 2vw, 27px);
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 7px 0 10px;
+}
+.bundle-promo p {
+  color: #e1ebf6;
+  margin: 6px 0 0;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.bundle-promo__offer {
+  flex: 1 1 280px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.bundle-promo__ticket {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  text-align: center;
+  gap: 5px;
+  padding: 14px 10px;
+  border: 1px dashed #92f6cf;
+  background: #0b243866;
+  border-radius: 10px;
+  color: #92f6cf;
+  font-size: 18px;
+}
+.bundle-promo__ticket span { color: white; font-size: 13px; font-weight: 600; }
+.bundle-promo a {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 13px;
+  border-radius: 10px;
+  background: #92f6cf;
+  color: #092c31;
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.bundle-promo a:hover { background: #bdffe4; color: #092c31; }
+.bundle-promo a:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+
 .dashboard-help-shell {
   border-radius: 18px;
   overflow: hidden;
@@ -456,36 +523,36 @@ span.curecnySymbol {
 }
 
 /* Cards inside each tab */
-.Polaris-LegacyCard {
+:where(.settings-page-shell) .Polaris-LegacyCard {
   border-radius: 12px !important;
   border: 1px solid #e8eaed !important;
   box-shadow: none !important;
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.Polaris-LegacyCard:hover {
+:where(.settings-page-shell) .Polaris-LegacyCard:hover {
   border-color: #c7d2fe !important;
   box-shadow: 0 2px 8px rgba(99,102,241,0.06) !important;
 }
 
 /* Setting row — title + control grouped */
-.setting-row {
+:where(.settings-page-shell) .setting-row {
   display: flex;
   align-items: flex-start;
   gap: 16px;
 }
 
-.setting-row .setting-label-group {
+:where(.settings-page-shell) .setting-row .setting-label-group {
   flex: 1;
   min-width: 0;
 }
 
-.setting-row .setting-control {
+:where(.settings-page-shell) .setting-row .setting-control {
   flex-shrink: 0;
 }
 
 /* column-title upgrade */
-.column-title {
+:where(.settings-page-shell) .column-title {
   font-size: 13.5px !important;
   font-weight: 600 !important;
   color: #1e293b !important;
@@ -496,41 +563,41 @@ span.curecnySymbol {
 }
 
 /* Info banner upgrade */
-.Polaris-Banner--toneInfo {
+:where(.settings-page-shell) .Polaris-Banner--toneInfo {
   border-radius: 8px !important;
   font-size: 12.5px !important;
 }
 
 /* Color picker container */
-.color-picker-container {
+:where(.settings-page-shell) .color-picker-container {
   margin-top: 6px;
 }
 
-.color-picker-container .ant-color-picker-trigger {
+:where(.settings-page-shell) .color-picker-container .ant-color-picker-trigger {
   border-radius: 8px !important;
   border: 1px solid #d1d5db !important;
   padding: 4px 10px !important;
   transition: border-color 0.2s;
 }
 
-.color-picker-container .ant-color-picker-trigger:hover {
+:where(.settings-page-shell) .color-picker-container .ant-color-picker-trigger:hover {
   border-color: #6366f1 !important;
 }
 
 /* Input number styling */
-.color-picker-container .ant-input-number {
+:where(.settings-page-shell) .color-picker-container .ant-input-number {
   border-radius: 8px !important;
   border: 1px solid #d1d5db !important;
 }
 
-.color-picker-container .ant-input-number:hover,
-.color-picker-container .ant-input-number:focus-within {
+:where(.settings-page-shell) .color-picker-container .ant-input-number:hover,
+:where(.settings-page-shell) .color-picker-container .ant-input-number:focus-within {
   border-color: #6366f1 !important;
   box-shadow: 0 0 0 2px rgba(99,102,241,0.1) !important;
 }
 
 /* TextArea styling */
-.custom-antd-textarea .ant-input {
+:where(.settings-page-shell) .custom-antd-textarea .ant-input {
   border-radius: 10px !important;
   border: 1px solid #d1d5db !important;
   padding: 10px 14px !important;
@@ -538,17 +605,17 @@ span.curecnySymbol {
   transition: border-color 0.2s;
 }
 
-.custom-antd-textarea .ant-input:hover {
+:where(.settings-page-shell) .custom-antd-textarea .ant-input:hover {
   border-color: #818cf8 !important;
 }
 
-.custom-antd-textarea .ant-input:focus {
+:where(.settings-page-shell) .custom-antd-textarea .ant-input:focus {
   border-color: #6366f1 !important;
   box-shadow: 0 0 0 2px rgba(99,102,241,0.1) !important;
 }
 
 /* Checkbox styling */
-.color-picker-container .ant-checkbox-wrapper {
+:where(.settings-page-shell) .color-picker-container .ant-checkbox-wrapper {
   font-size: 13px;
   font-weight: 500;
   color: #374151;
@@ -605,7 +672,7 @@ span.curecnySymbol {
 }
 
 /* Selected info boxes */
-.selected-info-box {
+:where(.settings-page-shell) .selected-info-box {
   margin-top: 10px;
   padding: 12px 14px;
   background: #f0f4ff;
@@ -614,12 +681,12 @@ span.curecnySymbol {
 }
 
 /* Resource list hover */
-.Polaris-ResourceList .Polaris-ResourceItem:hover {
+:where(.settings-page-shell) .Polaris-ResourceList .Polaris-ResourceItem:hover {
   background-color: #f5f3ff !important;
 }
 
 /* Fix grid-item padding inside cards */
-.grid-item {
+:where(.settings-page-shell) .grid-item {
   padding: 2px 0;
 }
 

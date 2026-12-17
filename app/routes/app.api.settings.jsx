@@ -1,3 +1,4 @@
+import { loadCartSettings } from "../utils/load-cart-settings.server.js";
 /**
  * ============================================================================
  * SETTINGS API ENDPOINT
@@ -18,7 +19,6 @@ import connectDatabase from "../lib/dbconnect.js";
 import Settings from "../models/settings.js";
 import { cors } from "../utils/cors.js";
 import {
-  readCartDrawerBottomContentMetafields,
   saveCartDrawerBottomContentMetafields,
 } from "../utils/cart-drawer-bottom-content.server.js";
 
@@ -49,8 +49,11 @@ export const loader = async ({ request }) => {
 
   // Step 1: Allow both authenticated (dashboard) and unauthenticated (extension) access
   let shop;
+  let admin;
   try {
-    const { session } = await authenticate.admin(request);
+    const auth = await authenticate.admin(request);
+    admin = auth.admin;
+    const { session } = auth;
     shop = session.shop;
   } catch (e) {
     // If authentication fails (including redirect Responses), suppress the error
@@ -76,139 +79,8 @@ export const loader = async ({ request }) => {
     );
   }
 
-  // Step 3: Connect to MongoDB database
-  await connectDatabase();
-
   try {
-    // Step 4: Query database for settings by shop domain
-    // .lean() returns plain JavaScript object instead of Mongoose document (faster)
-    const settings = await Settings.findOne({ shop }).lean();
-
-    // Step 4.5: Fetch third-party HTML content from shop metafield
-    let thirdPartyHtmlContent = "";
-    try {
-      // Try to get admin session for metafield access
-      let admin;
-      try {
-        const authResult = await authenticate.admin(request);
-        admin = authResult.admin;
-      } catch {
-        // If admin auth fails, skip metafield fetch (for extension access)
-        admin = null;
-      }
-
-      if (admin) {
-        const metafieldQuery = `
-          query {
-            shop {
-              id
-              metafield(namespace: "custom", key: "third_party_checkout_html") {
-                id
-                value
-              }
-            }
-          }
-        `;
-        const metafieldRes = await admin.graphql(metafieldQuery);
-        const metafieldData = await metafieldRes.json();
-
-        if (metafieldData?.data?.shop?.metafield?.value) {
-          thirdPartyHtmlContent = metafieldData.data.shop.metafield.value;
-        }
-      }
-    } catch (metafieldErr) {
-      console.warn("Error fetching third-party HTML from metafield:", metafieldErr);
-      // Continue without metafield data
-    }
-
-    let cartDrawerBottomContent = { text: "", imageUrl: "" };
-    try {
-      const { admin } = await authenticate.admin(request);
-      cartDrawerBottomContent = await readCartDrawerBottomContentMetafields(admin);
-    } catch (metafieldErr) {
-      console.warn("Error fetching cart drawer bottom content from metafields:", metafieldErr);
-    }
-
-    // Step 5: Return settings or default values if not found
-    // Merge third-party HTML from metafield into settings
-    const finalSettings = settings ? {
-      ...settings,
-      cartDrawer: {
-        ...settings.cartDrawer,
-      },
-      thirdPartyIntegration: {
-        ...settings.thirdPartyIntegration,
-        htmlContent: thirdPartyHtmlContent || settings.thirdPartyIntegration?.htmlContent || ""
-      },
-      cartDrawerBottomContent,
-    } : {
-      // Default settings structure when no settings exist in database
-      shop,
-      // Countdown/Timer settings
-      countdown: {
-        show_countdown: false,
-        count_down_bg: "#5B9BD5",
-        countdown_text_color: "#ffffff",
-        countdown_chip_bg: "#ffffff",
-        countdown_chip_text: "#2c3e50",
-        countdown_border_radius: 50
-      },
-      // Cart Drawer styling settings
-      cartDrawer: {
-        body_color: "#f0e5e7",
-        text_color: "#000",
-        border_radius: 10,
-        button_color: "#000000",
-        button_text_color: "#fff",
-        button_border_radius: 10
-      },
-      // Announcement Bar settings
-      announcementBar: {
-        enabled: false,
-        content: "Free shipping order above 999, Get 10% Off order above 1999",
-        background_color: "#f0e5e7",
-        text_color: "#000"
-      },
-      // Collection selection settings
-      collection: {
-        enabled: false,
-        selectedCollection: {
-          title: "",
-          handle: ""
-        }
-      },
-      // Product selection settings
-      product: {
-        enabled: false,
-        selectedProduct: {
-          handle: "",
-          title: "",
-          id: ""
-        },
-        productInfo: "🎁 ADD MYSTERYBOX WORTH ₹199"
-      },
-      // Third-party integration settings
-      thirdPartyIntegration: {
-        enabled: false,
-        htmlContent: thirdPartyHtmlContent || ""
-      },
-      // Shipping Bar settings
-      shippingBar: {
-        enabled: false,
-        threshold: 999,
-        fillColor: "",
-        bgColor: "",
-        textColor: "",
-        message: ""
-      },
-      cartNoteDeliveryEstimate:{
-        cartnoteenable: false,
-        estimatedeliveryenable: false,
-        estimatedeliverydate: 7
-      },
-      cartDrawerBottomContent,
-    };
-
+    const finalSettings = await loadCartSettings(shop, admin);
     return json(
       {
         ok: true,
@@ -234,7 +106,7 @@ export const loader = async ({ request }) => {
  * 
  * Flow:
  * 1. Authenticate the admin request
- * 2. Extract shop domain from headers or session
+ * 2. Use the authenticated session shop
  * 3. Parse JSON body from request
  * 4. Connect to MongoDB database
  * 5. Update or create settings document (upsert)
@@ -244,8 +116,7 @@ export const loader = async ({ request }) => {
  *   fetch('/app/api/settings', {
  *     method: 'POST',
  *     headers: {
- *       'Content-Type': 'application/json',
- *       'X-Shopify-Shop-Domain': shop
+ *       'Content-Type': 'application/json'
  *     },
  *     body: JSON.stringify(settingsData)
  *   })
@@ -313,11 +184,8 @@ export const action = async ({ request }) => {
       throw err;
     }
 
-    // Step 2: Extract shop domain from request headers or session
-    const shop =
-      (request.headers.get("x-shopify-shop-domain") || session?.shop || "")
-        .toLowerCase()
-        .trim();
+    // Only the authenticated session determines which shop can be updated.
+    const shop = session?.shop?.toLowerCase().trim();
 
     // Validate shop domain exists
     if (!shop) {

@@ -1,3 +1,4 @@
+import { loadCartSettings } from "../utils/load-cart-settings.server.js";
 /**
  * ============================================================================
  * SETTINGS PAGE COMPONENT
@@ -13,7 +14,7 @@
  * - Third-party Integration (enable/disable, HTML content)
  *
  * Data Flow:
- * 1. On page load: Fetches settings from database via GET /app/api/settings
+ * 1. The route loader fetches saved settings and collections together.
  * 2. User makes changes: Updates local state variables
  * 3. User clicks Save: Sends all settings to database via POST /app/api/settings
  *
@@ -22,8 +23,7 @@
  * ============================================================================
  */
 
-import image from "../routes/assests/cart_drawer_image.png";
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect } from "react";
 
 import Cart from '../routes/app.cartdrawerpreview.jsx'
 
@@ -41,17 +41,15 @@ import {
   ResourceList,
   ResourceItem,
   Text,
-  Tabs,
   Thumbnail,
 } from "@shopify/polaris";
 import antdResetHref from "antd/dist/reset.css?url";
-import { ColorPicker, Checkbox, InputNumber, Input, AutoComplete } from "antd";
+import { ColorPicker, Checkbox, InputNumber, Input } from "antd";
 import { useLoaderData, useFetcher } from "@remix-run/react";
 import { json } from "@remix-run/node";
 import { authenticate } from "../shopify.server.js";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
-import "./assests/style.css";
 import { TitleBar } from "@shopify/app-bridge-react";
 import { useTranslation } from "react-i18next";
 
@@ -67,39 +65,25 @@ const API_URL = "/app/api/settings";
  * LOADER FUNCTION
  * ============================================================================
  * This function runs on the server before the page renders
- * It fetches data needed for the settings page (collections list)
+ * It fetches the saved settings and collections for the current shop.
  *
  * Returns:
  * - shop: Current shop domain
+ * - settings: Saved settings with Shopify metafield values
  * - collections: List of all collections for the dropdown selector
  * ============================================================================
  */
 export const loader = async ({ request }) => {
   const { session, admin } = await authenticate.admin(request);
 
-  const getmetafieldsquery = `
-    query {
-      shop {
-        metafields(first: 10, namespace: "custom") {
-          edges {
-            node {
-              key
-              value
-            }
-          }
-        }
-      }
-    }
-  `;
+  const [collections, settings] = await Promise.all([
+    loadCollections(admin),
+    loadCartSettings(session.shop, admin),
+  ]);
+  return json({ shop: session.shop, collections, settings });
+};
 
-  const getmetafieldsresponse = await admin.graphql(getmetafieldsquery);
-  const getmetafieldsjson = await getmetafieldsresponse.json();
-
-  const shopMetafields =
-    getmetafieldsjson?.data?.shop?.metafields?.edges?.map(
-      (edge) => edge.node,
-    ) || [];
-
+async function loadCollections(admin) {
   // Fetch collections for collection selection dropdown
   // This GraphQL query gets the first 50 collections from the shop
   const collectionsQuery = `
@@ -131,9 +115,8 @@ export const loader = async ({ request }) => {
     console.error("Error fetching collections:", error);
   }
 
-  // Return data to component (accessible via useLoaderData hook)
-  return json({ shop: session.shop, collections, shopMetafields });
-};
+  return collections;
+}
 
 /**
  * ============================================================================
@@ -234,11 +217,12 @@ export const action = async ({ request }) => {
 };
 
 function Settings() {
-  const { shop, collections, shopMetafields } = useLoaderData();
+  const { shop, collections, settings } = useLoaderData();
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const fetcher = useFetcher();
+  const submitSearch = fetcher.submit;
 
   // Collection state
   const [collectionEnable, setCollectionEnable] = useState(false);
@@ -247,14 +231,6 @@ function Settings() {
     handle: "",
   });
 
-  const [shopMetafieldsusesatate, setShopMetafields] = useState({
-    upsell_collection_handle: "",
-    gift_product_handle: "",
-  });
-
-  useEffect(() => {
-    console.log("shopMetafields", shopMetafieldsusesatate);
-  }, [shopMetafieldsusesatate]);
   // Product state
   const [productEnable, setProductEnable] = useState(false);
   const [productSearch, setProductSearch] = useState("");
@@ -296,11 +272,11 @@ function Settings() {
   useEffect(() => {
     const timeout = setTimeout(() => {
       if (productSearch.trim() && productSearch.length > 1) {
-        fetcher.submit({ query: productSearch }, { method: "post" });
+        submitSearch({ query: productSearch }, { method: "post" });
       }
     }, 300); // Reduced debounce time
     return () => clearTimeout(timeout);
-  }, [productSearch]);
+  }, [productSearch, submitSearch]);
 
   const products = fetcher.data?.products || [];
   const productLoading = fetcher.state === "submitting";
@@ -444,12 +420,6 @@ function Settings() {
   };
 
   // Handle countdown color change
-  const handlecountdownBackgroundColor = (color) => {
-    setCountdownBackgroundColor(color.toHexString());
-  };
-  const handlecountdownTextColor = (color) => {
-    setCountdownTextColor(color.toHexString());
-  };
   const handlecountdownChipBackgroundColor = (color) => {
     setCountdownChipBackgroundColor(color.toHexString());
   };
@@ -464,232 +434,123 @@ function Settings() {
     setCountdownEnable(e.target.checked);
   };
 
-  /**
-   * ============================================================================
-   * LOAD SETTINGS FROM DATABASE
-   * ============================================================================
-   * This function fetches all settings from the API when the component mounts
-   *
-   * Flow:
-   * 1. Make GET request to /app/api/settings
-   * 2. Parse response JSON
-   * 3. Update all state variables with loaded data
-   * 4. Handle errors gracefully
-   *
-   * This runs once when component mounts (useEffect with [shop] dependency)
-   * ============================================================================
-   */
+  // Preserve edits across revalidation and language changes.
+  const initializedShop = React.useRef(null);
   useEffect(() => {
+    if (initializedShop.current === shop) return;
+    initializedShop.current = shop;
+    const data = settings;
+    // Countdown settings - check both flat and nested structure
+    const countdown = data.countdown || {};
+    setCountdownEnable(
+      countdown.show_countdown ?? data.show_countdown ?? false,
+    );
+    setCountdownBackgroundColor(
+      countdown.count_down_bg || data.count_down_bg || "#5B9BD5",
+    );
+    setCountdownTextColor(
+      countdown.countdown_text_color ||
+      data.countdown_text_color ||
+      "#ffffff",
+    );
+    setCountdownChipBackgroundColor(
+      countdown.countdown_chip_bg || data.countdown_chip_bg || "#ffffff",
+    );
+    setCountdownChipTextColor(
+      countdown.countdown_chip_text ||
+      data.countdown_chip_text ||
+      "#2c3e50",
+    );
+    setCountdownBorderRadius(
+      countdown.countdown_border_radius ??
+      data.countdown_border_radius ??
+      50,
+    );
 
-    const loadSettings = async () => {
-      setIsLoading(true);
-      try {
-        // Step 1: Make GET request to API endpoint
-        const res = await fetch(API_URL, {
-          headers: {
-            "X-Shopify-Shop-Domain": shop, // Required: identifies which shop's settings to fetch
-          },
-        });
+    // Cart Drawer settings
+    const cartDrawer = data.cartDrawer || {};
+    setCartDrawerBackgroundColor(
+      cartDrawer.body_color || data.body_color || "#f0e5e7",
+    );
+    setTextColor(cartDrawer.text_color || data.text_color || "#000");
+    setBorderRadius(cartDrawer.border_radius ?? data.border_radius ?? 10);
 
-        // Step 2: Parse response JSON
-        const json = await res.json();
+    const cartDrawerBottomContent = data.cartDrawerBottomContent || {};
+    setCartDrawerBottomText(String(cartDrawerBottomContent.text || ""));
+    setCartDrawerBottomImageUrl(String(cartDrawerBottomContent.imageUrl || ""));
 
-        if (json?.ok && json?.data) {
-          const data = json.data;
+    // Button settings (within cartDrawer)
+    setButtonColor(
+      cartDrawer.button_color || data.button_color || "#f0e5e7",
+    );
+    setButtonTextColor(
+      cartDrawer.button_text_color || data.button_text_color || "#fff",
+    );
+    setButtonBorderRadius(
+      cartDrawer.button_border_radius || data.button_border_radius || 0,
+    );
 
-          // Step 3: Update all state variables with loaded data
-          // Countdown settings - check both flat and nested structure
-          const countdown = data.countdown || {};
-          setCountdownEnable(
-            countdown.show_countdown ?? data.show_countdown ?? false,
-          );
-          setCountdownBackgroundColor(
-            countdown.count_down_bg || data.count_down_bg || "#5B9BD5",
-          );
-          setCountdownTextColor(
-            countdown.countdown_text_color ||
-            data.countdown_text_color ||
-            "#ffffff",
-          );
-          setCountdownChipBackgroundColor(
-            countdown.countdown_chip_bg || data.countdown_chip_bg || "#ffffff",
-          );
-          setCountdownChipTextColor(
-            countdown.countdown_chip_text ||
-            data.countdown_chip_text ||
-            "#2c3e50",
-          );
-          setCountdownBorderRadius(
-            countdown.countdown_border_radius ||
-            data.countdown_border_radius ||
-            50,
-          );
-
-          // Cart Drawer settings
-          const cartDrawer = data.cartDrawer || {};
-          setCartDrawerBackgroundColor(
-            cartDrawer.body_color || data.body_color || "#f0e5e7",
-          );
-          setTextColor(cartDrawer.text_color || data.text_color || "#000");
-          setBorderRadius(cartDrawer.border_radius || data.border_radius || 10);
-
-          const cartDrawerBottomContent = data.cartDrawerBottomContent || {};
-          setCartDrawerBottomText(String(cartDrawerBottomContent.text || ""));
-          setCartDrawerBottomImageUrl(String(cartDrawerBottomContent.imageUrl || ""));
-
-          // Button settings (within cartDrawer)
-          setButtonColor(
-            cartDrawer.button_color || data.button_color || "#f0e5e7",
-          );
-          setButtonTextColor(
-            cartDrawer.button_text_color || data.button_text_color || "#fff",
-          );
-          setButtonBorderRadius(
-            cartDrawer.button_border_radius || data.button_border_radius || 0,
-          );
-
-          // Announcement Bar settings
-          const announcementBar = data.announcementBar || {};
-          setannouncementBarEnable(announcementBar.enabled ?? true);
-          setanouncmentbartTextarea(
-            announcementBar.content ||
-            "Free shipping order above 999, Get 10% Off order above 1999",
-          );
-          // Announcement Bar colors
-          setAnnouncementBarBackgroundColor(
-            announcementBar.background_color ||
-            data.announcementBar?.background_color ||
-            "#f0e5e7",
-          );
-          setAnnouncementBarTextColor(
-            announcementBar.text_color ||
-            data.announcementBar?.text_color ||
-            "#000",
-          );
+    // Announcement Bar settings
+    const announcementBar = data.announcementBar || {};
+    setannouncementBarEnable(announcementBar.enabled ?? true);
+    setanouncmentbartTextarea(
+      announcementBar.content ||
+      "Free shipping order above 999, Get 10% Off order above 1999",
+    );
+    // Announcement Bar colors
+    setAnnouncementBarBackgroundColor(
+      announcementBar.background_color ||
+      data.announcementBar?.background_color ||
+      "#f0e5e7",
+    );
+    setAnnouncementBarTextColor(
+      announcementBar.text_color ||
+      data.announcementBar?.text_color ||
+      "#000",
+    );
 
 
 
-          // Collection settings
-          const collection = data.collection || {};
-          setCollectionEnable(collection.enabled ?? false);
-          if (collection.selectedCollection) {
-            setSelectedCollection(collection.selectedCollection);
-          }
+    // Collection settings
+    const collection = data.collection || {};
+    setCollectionEnable(collection.enabled ?? false);
+    if (collection.selectedCollection) {
+      setSelectedCollection(collection.selectedCollection);
+    }
 
-          // Product settings
-          const product = data.product || {};
-          setProductEnable(product.enabled ?? false);
-          if (product.selectedProduct) {
-            setSelectedProduct(product.selectedProduct);
-            setProductSearch(product.selectedProduct.title || "");
-          }
-          setProductInfo(product.productInfo || t("settingsPage.mystery-box-placeholder"));
+    // Product settings
+    const product = data.product || {};
+    setProductEnable(product.enabled ?? false);
+    if (product.selectedProduct) {
+      setSelectedProduct(product.selectedProduct);
+      setProductSearch(product.selectedProduct.title || "");
+    }
+    setProductInfo(product.productInfo || t("settingsPage.mystery-box-placeholder"));
 
-          // Third-party Integration settings
-          const thirdPartyIntegration = data.thirdPartyIntegration || {};
-          setThirdPartyIntegrationEnable(
-            thirdPartyIntegration.enabled ?? false,
-          );
-          setThirdPartyHtmlContent(thirdPartyIntegration.htmlContent || "");
+    // Third-party Integration settings
+    const thirdPartyIntegration = data.thirdPartyIntegration || {};
+    setThirdPartyIntegrationEnable(
+      thirdPartyIntegration.enabled ?? false,
+    );
+    setThirdPartyHtmlContent(thirdPartyIntegration.htmlContent || "");
 
-          // Shipping Bar settings
-          console.log("Shipping Bar settings:", data);
+    // Shipping Bar settings
 
-          const shippingBar = data.shippingBar || {};
-          setShippingBarEnable(shippingBar.enabled ?? false);
-          setShippingBarThreshold(shippingBar.threshold ?? 999);
-          setShippingBarFillColor(shippingBar.fillColor || "#104cc1");
-          setShippingBarBgColor(shippingBar.bgColor || "#d6dde7");
-          setShippingBarTextColor(shippingBar.textColor || "#000000");
-          setShippingBarMessage(shippingBar.message || "Free shipping on orders above {{threshold}}");
 
-          const cartNoteDeliveryEstimate = data.cartNoteDeliveryEstimate || {};
-          setCartNoteEnable(cartNoteDeliveryEstimate.cartnoteenable ?? false);
-          setDeliveryEstimateEnable(cartNoteDeliveryEstimate.estimatedeliveryenable ?? false);
-          setDeliveryEstimateDays(cartNoteDeliveryEstimate.estimatedeliverydate ?? 7);
-        }
-      } catch (error) {
-        // Step 4: Handle errors gracefully
-        console.error("Failed to load settings:", error);
-        toast.error(t("settingsPage.load-error"));
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    loadSettings();
-  }, [shop, t]);
+    const shippingBar = data.shippingBar || {};
+    setShippingBarEnable(shippingBar.enabled ?? false);
+    setShippingBarThreshold(shippingBar.threshold ?? 999);
+    setShippingBarFillColor(shippingBar.fillColor || "#104cc1");
+    setShippingBarBgColor(shippingBar.bgColor || "#d6dde7");
+    setShippingBarTextColor(shippingBar.textColor || "#000000");
+    setShippingBarMessage(shippingBar.message || "Free shipping on orders above {{threshold}}");
 
-  // Memoize settings data
-  const settings_data = useMemo(
-    () => ({
-      countdownBackgroundColor,
-      countdownTextColor,
-      countdownChipBackgroundColor,
-      countdownChipTextColor,
-      countdownBorderRadius,
-      countdownEnable,
-      cartDrawerBackgroundColor,
-      textColor,
-      borderRadius,
-      selectedCollection,
-      selectedProduct,
-      collectionEnable,
-      productEnable,
-      announcementBarEnable,
-      anouncmentbartTextarea,
-      thirdPartyIntegrationEnable,
-      thirdPartyHtmlContent,
-      buttonColor,
-      buttonTextColor,
-      buttonBorderRadius,
-      announcementBarTextColor,
-      announcementBarBackgroundColor,
-      productInfo,
-      shippingBarEnable,
-      shippingBarThreshold,
-      shippingBarFillColor,
-      shippingBarBgColor,
-      shippingBarTextColor,
-      shippingBarMessage,
-      cartNoteEnable,
-      deliveryEstimateEnable,
-      deliveryEstimateDays,
-    }),
-    [
-      countdownBackgroundColor,
-      countdownTextColor,
-      countdownChipBackgroundColor,
-      countdownChipTextColor,
-      countdownBorderRadius,
-      countdownEnable,
-      cartDrawerBackgroundColor,
-      textColor,
-      borderRadius,
-      selectedCollection,
-      selectedProduct,
-      collectionEnable,
-      productEnable,
-      announcementBarEnable,
-      anouncmentbartTextarea,
-      thirdPartyIntegrationEnable,
-      thirdPartyHtmlContent,
-      buttonColor,
-      buttonTextColor,
-      buttonBorderRadius,
-      announcementBarTextColor,
-      announcementBarBackgroundColor,
-      productInfo,
-      shippingBarEnable,
-      shippingBarThreshold,
-      shippingBarFillColor,
-      shippingBarBgColor,
-      shippingBarTextColor,
-      shippingBarMessage,
-      cartNoteEnable,
-      deliveryEstimateEnable,
-      deliveryEstimateDays,
-    ],
-  );
+    const cartNoteDeliveryEstimate = data.cartNoteDeliveryEstimate || {};
+    setCartNoteEnable(cartNoteDeliveryEstimate.cartnoteenable ?? false);
+    setDeliveryEstimateEnable(cartNoteDeliveryEstimate.estimatedeliveryenable ?? false);
+    setDeliveryEstimateDays(cartNoteDeliveryEstimate.estimatedeliverydate ?? 7);
+    setIsLoading(false);
+  }, [shop, settings, t]);
 
   /**
    * ============================================================================
@@ -785,7 +646,6 @@ function Settings() {
         method: "POST",
         headers: {
           "Content-Type": "application/json", // Required: tells server we're sending JSON
-          "X-Shopify-Shop-Domain": shop, // Required: identifies which shop's settings to save
           Accept: "application/json", // Required: tells server we want JSON response
         },
         body: JSON.stringify(allData), // Convert JavaScript object to JSON string
