@@ -38,6 +38,15 @@ api_version = "2026-10"
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 scopes = "write_products,read_themes,write_themes,read_orders,read_discounts,read_files"
 
+[network_access]
+allowed_sources = [
+  "https://quickcart-vf8k.onrender.com",
+  "https://cdn.jsdelivr.net",
+  "https://fonts.googleapis.com",
+  "https://fonts.gstatic.com",
+  "https://pickrr.s3.amazonaws.com",
+]
+
 [auth]
 redirect_urls = ["https://quickcart-vf8k.onrender.com/auth/callback", "https://quickcart-vf8k.onrender.com/auth/shopify/callback", "https://quickcart-vf8k.onrender.com/api/auth/callback"]
 
